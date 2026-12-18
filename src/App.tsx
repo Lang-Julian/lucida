@@ -5,6 +5,7 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import Whiteboard from "./components/Whiteboard";
 import SettingsDialog, { type KeyState, type ModelOption } from "./components/SettingsDialog";
 import WelcomeHint from "./components/WelcomeHint";
+import AgentActivity from "./components/AgentActivity";
 import { DEFAULT_AI_MODEL, DEFAULT_AI_PORT, DEFAULT_CLOUD_IMAGE_MODEL, OPENROUTER_BASE_URL, PROJECT_STORAGE_KEY, LISTEN_POLL_MS } from "./lib/config";
 import { checkKey, cloudHeaders, DEFAULT_TRANSPORT } from "./lib/ai";
 import { startListening, stopListening, fetchTranscript, recentSpeech, listInputs, type AudioInput } from "./lib/listen";
@@ -541,6 +542,8 @@ function App() {
       </div>
 
       <WelcomeHint visible={hintVisible && !board} lang={lang} />
+
+      <AgentActivity T={T} />
 
       {(status || listening) && (
         <div className="app__status" role="status">

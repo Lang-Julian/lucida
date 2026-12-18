@@ -9,11 +9,18 @@
  *
  * Every method that adds something adds a *proposal*: the user keeps it with
  * ⌘↵ or drops it with Esc. An agent proposes to the board; it never changes it.
+ *
+ * Every call also lands in the activity feed (./activity) that the board shows
+ * while the agent works, and that the agent reads back with `events`. A
+ * decision asked with `decide` is an answer only: no method here keeps,
+ * deletes or sends anything because of one.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { activity, feedCall } from "./activity";
+import { BoardRevisions, pictureSubject, type BoardView } from "./boardDelta";
 import type { ProjectContext } from "./project";
-import type { AgentEdge, AgentNode, WhiteboardHandle } from "./types";
+import type { AgentEdge, AgentNode, AgentResult, WhiteboardHandle } from "./types";
 
 interface BoardCall {
   id: number;
@@ -47,9 +54,52 @@ export const BOARD_METHODS = [
   "open_folder",
   "company_map",
   "plan_board",
+  "events",
+  "narrate",
+  "decide",
 ] as const;
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const num = (v: unknown): number | undefined => {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : undefined;
+};
+
+/** The board as the agent last read it, for `get_board since=<rev>`. */
+const revisions = new BoardRevisions();
+
+/** The last board revision the feed mentioned: re-reading the same board is not news. */
+let loggedRev = 0;
+
+/** Calls that only read the feed: logging them would fill it with themselves. */
+const QUIET = new Set(["events"]);
+
+/** A line for the feed saying what a call came to. */
+function summary(method: string, result: unknown): string {
+  const r = (result ?? {}) as AgentResult & { removed?: number; intent?: string; folder?: string; width?: number; height?: number; rev?: number; unchanged?: boolean };
+  switch (method) {
+    case "get_board":
+      // an unchanged re-read (an agent polling) is not news
+      if (r.unchanged || r.rev === loggedRev) return "";
+      loggedRev = r.rev ?? 0;
+      return "read the board";
+    case "discard_proposal":
+      return `withdrew its proposal (${r.removed ?? 0} elements)`;
+    case "set_intent":
+      return `set the intent: ${r.intent ?? ""}`;
+    case "open_folder":
+      return `opened ${r.folder ?? "a folder"}`;
+    case "export_png":
+      return `looked at the result (${r.width ?? "?"}×${r.height ?? "?"} px)`;
+    case "narrate":
+    case "decide":
+      return "";
+    default: {
+      const pics = r.images && (r.images.placed || r.images.failed) ? `, ${r.images.placed} pictures${r.images.failed ? `, ${r.images.failed} failed` : ""}` : "";
+      return `${method.replace(/_/g, " ")}: ${r.count ?? 0} elements${pics}`;
+    }
+  }
+}
 
 /** A remount (a folder switch) leaves the handle empty for a moment. */
 async function board(get: () => BoardContext): Promise<WhiteboardHandle> {
@@ -75,20 +125,59 @@ async function launched(get: () => BoardContext): Promise<void> {
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 }
 
-export async function dispatch(call: BoardCall, get: () => BoardContext): Promise<unknown> {
+/** Where a call sends board content off this Mac, if it does — shown on the board as it happens. */
+function egressOf(call: BoardCall, get: () => BoardContext): string | undefined {
   const p = call.params ?? {};
+  if (!get().cloud) return undefined;
+  if (call.method === "add_image") return "OpenRouter";
+  if (call.method === "render_masterplan" && p.images !== false) return "OpenRouter";
+  return undefined;
+}
+
+/** Run one call, and put it in the activity feed: started, then done or failed. */
+export async function dispatch(call: BoardCall, get: () => BoardContext): Promise<unknown> {
+  if (QUIET.has(call.method)) return run(call, get);
+  const started = performance.now();
+  const long = call.method !== "get_board" && call.method !== "narrate" && call.method !== "decide";
+  if (long) activity.push("call", call.method.replace(/_/g, " "), { method: call.method, egress: egressOf(call, get) });
+  try {
+    const result = await run(call, get);
+    const text = summary(call.method, result);
+    if (long || text) {
+      // A read is one line; it never opened a "call", so it closes none.
+      activity.push(long ? "done" : "step", text || call.method, { method: call.method, ms: performance.now() - started });
+    }
+    return result;
+  } catch (err) {
+    if (long) {
+      activity.push("fail", `${call.method.replace(/_/g, " ")}: ${err instanceof Error ? err.message : String(err)}`, {
+        method: call.method,
+        ms: performance.now() - started,
+      });
+    }
+    throw err;
+  }
+}
+
+async function run(call: BoardCall, get: () => BoardContext): Promise<unknown> {
+  const p = call.params ?? {};
+  // The feed is not the board: no need to wait for one to mount (two frames, ~33 ms).
+  if (call.method === "events" || call.method === "narrate" || call.method === "decide") {
+    return feedCall(activity, call.method, p);
+  }
   await launched(get);
   switch (call.method) {
     case "get_board": {
       const ctx = get();
       const b = (await board(get)).agentBoard();
-      return {
+      const view: BoardView = {
         folder: ctx.project?.path ?? null,
         project: ctx.project?.name ?? null,
         intent: ctx.intent || null,
         pictures: ctx.cloud ? "available (OpenRouter key set)" : "unavailable — no OpenRouter key in Lucida",
         ...b,
       };
+      return revisions.read(view, num(p.since));
     }
     case "add_nodes": {
       const nodes = (Array.isArray(p.nodes) ? p.nodes : []) as AgentNode[];
@@ -107,8 +196,11 @@ export async function dispatch(call: BoardCall, get: () => BoardContext): Promis
       return r;
     }
     case "add_image": {
-      const label = str(p.label);
-      const r = await (await board(get)).agentAddImage(label, str(p.near) || undefined);
+      // No label: draw what is written in the node named by `near`.
+      const h = await board(get);
+      const near = str(p.near).trim() || undefined;
+      const label = pictureSubject(str(p.label), near, str(p.label).trim() ? [] : h.agentBoard().nodes);
+      const r = await h.agentAddImage(label, near);
       get().onProposal(label);
       return r;
     }

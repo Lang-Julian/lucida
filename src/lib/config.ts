@@ -7,9 +7,6 @@ export const DEFAULT_AI_PORT = 8765;
 export const DEFAULT_AI_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit";
 export const DEFAULT_AI_BASE_URL = `http://127.0.0.1:${DEFAULT_AI_PORT}`;
 
-/** Visual treatment for not-yet-accepted AI suggestions ("ghost" elements). */
-export const GHOST_OPACITY = 35;
-
 /* ───────────────────────────  Board API (agents, MCP)  ─────────────────────────── */
 
 /** The Rust side serves the board API here; LUCIDA_BOARD_PORT overrides it. */
