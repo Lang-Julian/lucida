@@ -63,8 +63,8 @@ import {
   predictStroke,
 } from "../lib/ai";
 import type { StrokeKind, StrokePrediction } from "../lib/ai";
+import { ghostOpacity, restyleGhosts } from "../lib/ghostStyle";
 import {
-  GHOST_OPACITY,
   AUTO_SUGGEST_DEBOUNCE_MS,
   AUTO_SUGGEST_MIN_CONFIDENCE,
   GATE_MIN_READY,
@@ -707,6 +707,15 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
     const T = strings(lang);
     const langRef = useRef(lang);
     langRef.current = lang;
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+
+    // Proposals already on the board follow a theme switch.
+    useEffect(() => {
+      const api = apiRef.current;
+      const next = api && restyleGhosts(api.getSceneElements(), theme);
+      if (api && next) api.updateScene({ elements: next as any, captureUpdate: CaptureUpdateAction.NEVER });
+    }, [theme]);
     const houseRef = useRef(house);
     houseRef.current = house;
     const logoRef = useRef({ light: logo, dark: logoDark });
@@ -887,7 +896,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
       });
       const ghosts = created.map((e) => ({
         ...e,
-        opacity: GHOST_OPACITY,
+        opacity: ghostOpacity(themeRef.current),
         strokeStyle: "dashed",
         customData: { ...(e.customData ?? {}), lucidaGhost: true, lucidaSource: source },
       }));
@@ -1828,7 +1837,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
         (e) =>
           ({
             ...e,
-            opacity: look === "poster" ? Math.min(e.opacity, AGENT_POSTER_OPACITY) : GHOST_OPACITY,
+            opacity: look === "poster" ? Math.min(e.opacity, AGENT_POSTER_OPACITY) : ghostOpacity(themeRef.current),
             strokeStyle: look === "poster" ? e.strokeStyle : "dashed",
             customData: {
               ...(e.customData ?? {}),

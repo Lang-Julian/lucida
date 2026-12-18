@@ -36,6 +36,13 @@ what the user did — in a few hundred bytes instead of the whole board.
 - A board API call whose answer is lost is reported as "may have run" and is
   never sent again.
 
+### Fixed
+
+- **Proposals are readable in dark mode.** Dark mode inverts the canvas, and a
+  proposal drawn at the light mode's strength read at less than half its
+  contrast there. It now has its own strength, follows a theme switch, and
+  light mode is unchanged.
+
 ## [0.2.0] — 2026-10-05
 
 The board loses its side panel and gains a job: pictures from a word, a plan

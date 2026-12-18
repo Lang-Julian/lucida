@@ -279,7 +279,8 @@ npm test
 
 Pure-logic tests, no app and no network: shape recognition, model-output
 parsing, the poster and company-map layouts, the agent feed, decisions and
-board deltas (and the MCP server end to end, against a stand-in board API), the plan files (a patch keeps
+board deltas (and the MCP server end to end, against a stand-in board API),
+how strongly a proposal is drawn in light and dark, the plan files (a patch keeps
 everything it did not touch; every gesture on the wall becomes exactly one file
 change, in both looks), and the MCP handshake. They run on a fictional plan;
 point `LUCIDA_TEST_WIKI` at a wiki folder to check a real one.
@@ -306,6 +307,7 @@ src/
     boardApi.ts            the webview half of the board API
     activity.ts            what the agent does, as a bounded feed; decisions
     boardDelta.ts          get_board since=<rev>: only what changed
+    ghostStyle.ts          how strongly a proposal is drawn, per theme
     recognizer.ts          freehand stroke → clean shape
 src-tauri/src/
   lib.rs                   files, settings, Keychain, sidecars

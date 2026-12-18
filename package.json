@@ -29,7 +29,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "tsx scratch/test-activity.ts && tsx scratch/test-board-api.ts && tsx scratch/test-connector.ts && tsx scratch/test-recognizer.ts && tsx scratch/test-ai.ts && tsx scratch/test-project.ts && tsx scratch/test-masterplan.ts && tsx scratch/test-company-map.ts && tsx scratch/test-plan.ts && node scratch/test-mcp.mjs",
+    "test": "tsx scratch/test-ghost-style.ts && tsx scratch/test-activity.ts && tsx scratch/test-board-api.ts && tsx scratch/test-connector.ts && tsx scratch/test-recognizer.ts && tsx scratch/test-ai.ts && tsx scratch/test-project.ts && tsx scratch/test-masterplan.ts && tsx scratch/test-company-map.ts && tsx scratch/test-plan.ts && node scratch/test-mcp.mjs",
     "tauri": "tauri",
     "demo": "tsx scripts/demo.ts"
   },
