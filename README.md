@@ -127,12 +127,14 @@ claude mcp add --scope user lucida -- node /path/to/lucida/mcp/server.mjs
 
 | Tool | Does |
 |---|---|
-| `get_board` | what is on the board — nodes, arrows, pictures, folder, visible area |
-| `add_nodes` / `add_image` | nodes and arrows (placed by the flow-aware layout), or one picture |
+| `get_board` | what is on the board — nodes, arrows, pictures, folder, visible area; with `since: <rev>` only what changed |
+| `add_nodes` / `add_image` | nodes and arrows (placed by the flow-aware layout), or one picture — of a `label`, or of the text written in the `near` node |
 | `render_masterplan` | a plan → one finished infographic poster with a picture per phase |
 | `plan_board` / `company_map` | the live plan wall / company map described above |
 | `export_png` | the proposal, the board, the map or the plan as a 2× PNG, with a preview for the agent |
 | `set_intent` / `open_folder` / `discard_proposal` | steer, switch folder, take a proposal back |
+| `narrate` / `events` | one status line on the board; what happened since the agent's last `seq` (its calls, pictures landing, the user keeping or discarding) |
+| `decide` | a quick question with 2–5 options on the board, answered while the agent keeps working |
 
 Without a `root`, `plan_board` and `company_map` use the folder open in Lucida
 (or `LUCIDA_WIKI`, if set).
@@ -141,6 +143,17 @@ Without a `root`, `plan_board` and `company_map` use the folder open in Lucida
 proposal inside a frame — **Keep** (`⌘↵`) keeps it, **Discard** (`Esc`)
 drops it, and nothing is saved until it is kept. If Lucida is not running, the
 MCP server starts it.
+
+**The board shows what the agent does.** While it works, a small panel under
+the status pill lists its last steps with timings, marks a step that sends text
+to OpenRouter (`↗ OpenRouter`), and shows any question it asked. A question can
+count down to a default only when the agent marked the choice reversible and
+named one; **Hold** stops the countdown, and it pauses while Lucida is
+minimised or on another desktop (not while it is merely covered by another
+window). A countdown that runs out answers the question with the default and
+nothing else: it never keeps, deletes or sends anything, and what the agent
+draws next is still a proposal only you keep. Long calls report their steps as
+MCP progress notifications, and a call whose answer is lost is never sent again.
 
 The API is locked twice: a bearer token in
 `~/Library/Application Support/Lucida/board-api.json` (mode 0600, new on every
@@ -265,7 +278,8 @@ npm test
 ```
 
 Pure-logic tests, no app and no network: shape recognition, model-output
-parsing, the poster and company-map layouts, the plan files (a patch keeps
+parsing, the poster and company-map layouts, the agent feed, decisions and
+board deltas (and the MCP server end to end, against a stand-in board API), the plan files (a patch keeps
 everything it did not touch; every gesture on the wall becomes exactly one file
 change, in both looks), and the MCP handshake. They run on a fictional plan;
 point `LUCIDA_TEST_WIKI` at a wiki folder to check a real one.
@@ -290,6 +304,8 @@ src/
     masterplan.ts          the infographic poster
     companyMap.ts          wiki → company map
     boardApi.ts            the webview half of the board API
+    activity.ts            what the agent does, as a bounded feed; decisions
+    boardDelta.ts          get_board since=<rev>: only what changed
     recognizer.ts          freehand stroke → clean shape
 src-tauri/src/
   lib.rs                   files, settings, Keychain, sidecars

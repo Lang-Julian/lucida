@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-18
+
+The board shows what an agent does while it does it, and the agent learns
+what the user did — in a few hundred bytes instead of the whole board.
+
+### Added
+
+- **The board shows what an agent is doing.** A panel under the status pill
+  lists its last steps with timings and marks the ones that send text to
+  OpenRouter. New MCP tools: `narrate` (one status line on the board),
+  `events` (what happened since a cursor, as short lines — including the user
+  keeping or discarding a proposal) and `decide` (a question with 2–5 options
+  the user answers on the board while the agent keeps working).
+- **Countdowns that cannot decide anything that matters.** A question counts
+  down to its default only when the agent marks it reversible and names one;
+  **Hold** stops it, and it pauses while Lucida is minimised or on another
+  desktop. A countdown
+  that runs out is reported as "a default, not an approval" and changes
+  nothing on the board.
+- **Cheaper to read.** `get_board` answers carry a `rev`; `since: <rev>`
+  returns only what changed. JSON answers are compact. Long calls report
+  their steps (pictures landing) as MCP progress notifications.
+- **A picture of what is written.** `add_image` without a label draws the text
+  of the node named by `near`.
+
+### Changed
+
+- A board API call whose answer is lost is reported as "may have run" and is
+  never sent again.
+
 ## [0.2.0] — 2026-10-05
 
 The board loses its side panel and gains a job: pictures from a word, a plan
@@ -105,6 +135,7 @@ Initial public release.
 - GitHub Actions CI (build + sanity tests + Rust fmt/clippy/build), a custom
   icon + favicon, and full documentation.
 
-[Unreleased]: https://github.com/Lang-Julian/lucida/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Lang-Julian/lucida/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Lang-Julian/lucida/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Lang-Julian/lucida/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Lang-Julian/lucida/releases/tag/v0.1.0

@@ -12,6 +12,11 @@
  *
  * Everything an agent adds arrives as a proposal the user keeps with ⌘↵ or
  * drops with Esc.
+ *
+ * Built to be cheap to talk to: JSON answers are compact, `get_board since=<rev>`
+ * returns only what changed, `events since=<seq>` only what is new, and long
+ * calls report their steps as MCP progress notifications when the client asks
+ * for them. The board shows the same feed while the agent works.
  */
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -21,7 +26,9 @@ import { createInterface } from "node:readline";
 
 const TOKEN_FILE = join(homedir(), "Library/Application Support/Lucida/board-api.json");
 const APP = process.env.LUCIDA_APP ?? "/Applications/Lucida.app";
-const SERVER = { name: "lucida", version: "0.2.0" };
+const SERVER = { name: "lucida", version: "0.3.0" };
+/** How often a long call's progress is read from the board. */
+const PROGRESS_MS = Number(process.env.LUCIDA_PROGRESS_MS) || 1000;
 
 /* ───────────────────────────  Tools  ─────────────────────────── */
 
@@ -42,8 +49,12 @@ const TOOLS = [
     name: "get_board",
     description:
       "Read the Lucida whiteboard that is open right now: its folder, the labelled nodes and arrows, pictures, " +
-      "pending proposals and the visible area. Call this before adding anything, so you build on what is there.",
-    inputSchema: { type: "object", properties: {} },
+      "pending proposals and the visible area. Call this before adding anything, so you build on what is there. " +
+      "The answer carries `rev`; pass it back as `since` to get only what changed (or `unchanged`).",
+    inputSchema: {
+      type: "object",
+      properties: { since: { type: "integer", description: "The rev of your last read" } },
+    },
   },
   {
     name: "render_masterplan",
@@ -134,14 +145,14 @@ const TOOLS = [
     name: "add_image",
     description:
       "Propose one generated picture in the style chosen in Lucida's panel — below an existing node (`near`: its id) " +
-      "or beside the drawing. ~17 s.",
+      "or beside the drawing. Without a label, the text written in the `near` node is what gets drawn. " +
+      "The subject goes to the image service set in Lucida (OpenRouter); ~17 s.",
     inputSchema: {
       type: "object",
       properties: {
-        label: { type: "string", description: "What to draw, as a concrete object" },
-        near: { type: "string", description: "Id of a node to place it under" },
+        label: { type: "string", description: "What to draw, as a concrete object; omit to draw the `near` node's text" },
+        near: { type: "string", description: "Id of a node to place it under (see get_board)" },
       },
-      required: ["label"],
     },
   },
   {
@@ -206,6 +217,50 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
   },
   {
+    name: "narrate",
+    description:
+      "Show the user one short line about what you are doing or just decided (≤ 160 characters), in their language. " +
+      "It appears on the board at once. Use it at real steps, not for every call — the board already lists those.",
+    inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+  },
+  {
+    name: "decide",
+    description:
+      "Ask the user a quick question on the board, with 2-5 short options, and keep working. Read the answer with " +
+      "`events` (or wait here up to `wait_s`, ≤ 15). A countdown (`timeout_s`, 5-120) runs only when `reversible` is " +
+      "true and a `default` is set; the user can hold it. When it runs out you get the default with by=timer: nobody " +
+      "objected to a reversible choice — never approval. It cannot keep, delete, send or publish anything; what you " +
+      "draw next is still a proposal only the user keeps. `withdraw: <id>` takes a question back, `check: <id>` reads one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string" },
+        options: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 5 },
+        default: { type: "string", description: "One of the options" },
+        reversible: { type: "boolean", description: "True only if the choice is easy to undo inside your own proposal" },
+        timeout_s: { type: "number", description: "Countdown to the default, 5-120 s" },
+        wait_s: { type: "number", description: "Wait here up to this long for the answer, ≤ 15 s" },
+        withdraw: { type: "string" },
+        check: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "events",
+    description:
+      "What happened since your last look, as short lines: your calls with timings, pictures landing, the user " +
+      "keeping or discarding your proposal, answers to `decide`. Pass the `seq` from the last answer as `since`; " +
+      "without it you get only the current seq. `wait_s` (≤ 15) waits for something new.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since: { type: "integer" },
+        wait_s: { type: "number" },
+        limit: { type: "integer", description: "Most lines, default 20, at most 50" },
+      },
+    },
+  },
+  {
     name: "open_folder",
     description:
       "Switch the board to another folder. Each folder has its own board in <folder>/.lucida/, and Lucida reads that " +
@@ -254,14 +309,28 @@ async function connection(folder) {
   throw new Error("Started Lucida, but its board API did not come up within 30 s.");
 }
 
+/**
+ * One request, sent once. Nothing is retried: a call that timed out or lost
+ * its connection may already have changed the board, and sending it again
+ * could draw it twice. The error goes back to the agent, which can read the
+ * board (or `events`) to see what happened.
+ */
 async function call(method, params = {}, folder) {
   const t = await connection(folder);
-  const res = await fetch(`http://127.0.0.1:${t.port}/rpc`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${t.token}` },
-    body: JSON.stringify({ method, params }),
-    signal: AbortSignal.timeout(320_000),
-  });
+  let res;
+  try {
+    res = await fetch(`http://127.0.0.1:${t.port}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${t.token}` },
+      body: JSON.stringify({ method, params }),
+      signal: AbortSignal.timeout(320_000),
+    });
+  } catch (err) {
+    throw new Error(
+      `the connection to Lucida broke before ${method} answered (${err?.cause?.code ?? err?.name ?? "error"}) — ` +
+        "it may have run: read the board or events before sending it again",
+    );
+  }
   const body = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!body.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
   return body.result;
@@ -269,7 +338,84 @@ async function call(method, params = {}, folder) {
 
 /* ───────────────────────────  Tool handlers  ─────────────────────────── */
 
-const text = (value) => ({ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) });
+// Compact JSON: indentation is whitespace the agent pays for and never reads.
+const text = (value) => ({ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) });
+
+const secs = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+/** One line per decision: `d2 open: Question — a* | b · 23 s left`. */
+function decisionLine(d) {
+  const opts = d.options.map((o) => (o === d.default ? `${o}*` : o)).join(" | ");
+  return [
+    `${d.id} ${d.state}: ${d.question} — ${opts}`,
+    d.left_s !== undefined ? ` · ${d.left_s} s left` : "",
+    d.choice !== undefined && d.choice !== null ? ` → ${d.choice} (by ${d.by}${d.by === "timer" ? ": a default, not an approval" : ""})` : "",
+    d.note ? ` · ${d.note}` : "",
+  ].join("");
+}
+
+/** The feed as lines: cheap to read, and nothing an agent has to parse. */
+function eventsText(r) {
+  const head = [
+    `seq ${r.seq}`,
+    r.reset ? "Lucida restarted since your cursor — read the board again" : "",
+    r.busy ? `${r.busy} running` : "",
+    r.skipped ? `${r.skipped} older skipped` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const lines = [head];
+  for (const e of r.events ?? []) {
+    lines.push(
+      `${e.kind} ${e.text}` +
+        (e.ms !== undefined ? ` (${secs(e.ms)})` : "") +
+        (e.egress ? ` ↗${e.egress}` : "") +
+        (e.decision && e.kind !== "ask" && e.kind !== "answer" ? ` [${e.decision}]` : ""),
+    );
+  }
+  for (const d of r.decisions ?? []) lines.push(decisionLine(d));
+  return lines.join("\n");
+}
+
+const LONG = new Set(["render_masterplan", "add_image", "export_png", "company_map", "plan_board", "open_folder"]);
+
+/**
+ * Run a long tool and, while it runs, forward the board's feed as MCP
+ * progress notifications — the client can show "picture 3/6" instead of a
+ * spinner. One cheap `events` read a second; nothing is sent after the end.
+ */
+async function withProgress(token, work) {
+  let since;
+  try {
+    since = (await call("events")).seq;
+  } catch {
+    return work();
+  }
+  let done = false;
+  let n = 0;
+  void (async () => {
+    while (!done) {
+      await new Promise((r) => setTimeout(r, PROGRESS_MS));
+      if (done) return;
+      try {
+        const r = await call("events", { since, limit: 10 });
+        since = r.seq;
+        for (const e of r.events) {
+          if (done) return;
+          if (e.kind === "call") continue;
+          send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: ++n, message: e.text } });
+        }
+      } catch {
+        // the call itself reports what went wrong
+      }
+    }
+  })();
+  try {
+    return await work();
+  } finally {
+    done = true;
+  }
+}
 
 function slug(s) {
   return (
@@ -303,7 +449,7 @@ async function wikiRoot(named) {
 async function runTool(name, args = {}) {
   switch (name) {
     case "get_board":
-      return [text(await call("get_board"))];
+      return [text(await call("get_board", Number.isInteger(args.since) ? { since: args.since } : {}))];
 
     case "render_masterplan": {
       const { images, ...spec } = args;
@@ -324,7 +470,22 @@ async function runTool(name, args = {}) {
       return [text(await call("add_nodes", { nodes: args.nodes ?? [], edges: args.edges ?? [] }))];
 
     case "add_image":
-      return [text(await call("add_image", { label: args.label, near: args.near }))];
+      return [text(await call("add_image", { label: args.label ?? "", near: args.near }))];
+
+    case "narrate":
+      await call("narrate", { text: args.text ?? "" });
+      return [text("shown")];
+
+    case "decide":
+      return [text(decisionLine(await call("decide", args)))];
+
+    case "events": {
+      if (!Number.isInteger(args.since)) {
+        const r = await call("events");
+        return [text(eventsText({ ...r, events: [] }))];
+      }
+      return [text(eventsText(await call("events", { since: args.since, wait_s: args.wait_s, limit: args.limit })))];
+    }
 
     case "export_png": {
       const r = await call("export_png", { scope: args.scope ?? "proposal" });
@@ -399,7 +560,8 @@ async function onMessage(msg) {
             serverInfo: SERVER,
             instructions:
               "Lucida is the user's local whiteboard. To turn an explained plan into a visual, call render_masterplan, " +
-              "then export_png and look at the result. Everything you add is a proposal the user keeps with ⌘↵.",
+              "then export_png and look at the result. Everything you add is a proposal the user keeps with ⌘↵. " +
+              "The board shows your steps; narrate a real decision, ask with decide, and read events since your last seq.",
           },
         });
       case "ping":
@@ -408,7 +570,9 @@ async function onMessage(msg) {
         return send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
       case "tools/call": {
         try {
-          const content = await runTool(params?.name, params?.arguments ?? {});
+          const token = params?._meta?.progressToken;
+          const work = () => runTool(params?.name, params?.arguments ?? {});
+          const content = token !== undefined && LONG.has(params?.name) ? await withProgress(token, work) : await work();
           return send({ jsonrpc: "2.0", id, result: { content } });
         } catch (err) {
           return send({

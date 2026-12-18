@@ -98,6 +98,7 @@ import {
 } from "../lib/plan";
 import { layoutHeist } from "../lib/heist";
 import { strings, type Lang, type Strings } from "../lib/i18n";
+import { activity } from "../lib/activity";
 import { DEFAULT_HOUSE, type House } from "../lib/house";
 import PlanInspector, { type PlanInspectorHandle } from "./PlanInspector";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -925,6 +926,16 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
     };
 
     /**
+     * Tell the agent's feed what the user did with its proposal, so an agent
+     * that reads `events` learns it without asking.
+     */
+    const noteProposal = (api: ExcalidrawImperativeAPI, verb: "kept" | "discarded", ids?: ReadonlySet<string>) => {
+      const mine = api.getSceneElements().some((e) => ghostSource(e) === "agent" && (!ids || ids.has(e.id)));
+      const title = agentTitle.current;
+      if (mine) activity.push("user", `${verb} the proposal${title ? ` “${title}”` : ""}`, { ui: { key: verb, vars: { title } } });
+    };
+
+    /**
      * Accept a subset of ghosts: the given ids plus their bound labels and the
      * arrows attached to them. The rest stay pending. Feedback is recorded for
      * the suggestions whose text now stands solid.
@@ -953,6 +964,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
         }
       }
       if (!take.size) return;
+      if (proposals.size) noteProposal(api, "kept", take);
       const next = scene.map((e) => (isGhost(e) && take.has(e.id) ? solidify(e) : e));
       api.updateScene({ elements: next as any, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
 
@@ -2039,9 +2051,19 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
                 if (!a || !mounted.current) return;
                 landPicture(a, base + i, { x: sl.x, y: sl.y, width: sl.size, height: sl.size }, img.dataURL, img.mimeType, sl.subject, pid, sl.groupIds);
                 images.placed++;
+                const n = images.placed + images.failed;
+                activity.push("step", `picture ${n}/${slots.length}: ${sl.subject}`, {
+                  method: "render_masterplan",
+                  ui: { key: "picture", vars: { n, of: slots.length, subject: sl.subject } },
+                });
               } catch (err) {
                 images.failed++;
                 if (images.errors.length < 3) images.errors.push(`${sl.subject}: ${String(err)}`);
+                const n = images.placed + images.failed;
+                activity.push("step", `picture ${n}/${slots.length} failed: ${sl.subject}`, {
+                  method: "render_masterplan",
+                  ui: { key: "pictureFailed", vars: { n, of: slots.length, subject: sl.subject } },
+                });
               }
             }),
           );
@@ -2535,6 +2557,13 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [lookSig]);
 
+    /** The frame's discard button: the user's call, unlike the agent's own discard_proposal. */
+    const userDiscard = () => {
+      const api = apiRef.current;
+      if (api) noteProposal(api, "discarded");
+      agentDiscard();
+    };
+
     const agentDiscard = (): number => {
       const api = apiRef.current;
       if (!api) return 0;
@@ -2589,6 +2618,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
         acceptSuggestions(): void {
           const api = apiRef.current;
           if (!api) return;
+          noteProposal(api, "kept");
           const next = api.getSceneElements().map((e) => (isGhost(e) ? solidify(e) : e));
           api.updateScene({
             elements: next as any,
@@ -2604,6 +2634,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
           if (!api) return;
           cancelAuto();
           lastAutoSig.current = "";
+          noteProposal(api, "discarded");
           const next = api.getSceneElements().filter((e) => !isGhost(e));
           api.updateScene({
             elements: next as any,
@@ -2633,7 +2664,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
       submitEdit,
       rerollEdit,
       agentKeep,
-      agentDiscard,
+      userDiscard,
       patchOne,
     });
     handlers.current = {
@@ -2645,7 +2676,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
       submitEdit,
       rerollEdit,
       agentKeep,
-      agentDiscard,
+      userDiscard,
       patchOne,
     };
 
@@ -2695,7 +2726,7 @@ const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
       void openUrl(`obsidian://open?path=${encodeURIComponent(path)}`).catch((err) => onError?.(String(err)));
     }, [onError]);
     const onAgentDiscard = useCallback(() => {
-      handlers.current.agentDiscard();
+      handlers.current.userDiscard();
     }, []);
     const onSubmitEdit = useCallback((instruction: string) => {
       void handlers.current.submitEdit(instruction);
